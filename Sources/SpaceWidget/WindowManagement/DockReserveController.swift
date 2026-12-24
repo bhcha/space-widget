@@ -17,6 +17,13 @@ final class DockReserveController {
         let excludedPIDs: Set<pid_t>
     }
 
+    private struct SweepResult {
+        /// A drag started meanwhile and the sweep has to be repeated.
+        var mouseWasDown = false
+        /// Earliest time a window skipped only for the attempt limit may be tried again.
+        var limitRelease: TimeInterval?
+    }
+
     private static let messagingTimeout: Float = 0.5
     private static let mouseRetryDelay: TimeInterval = 0.2
 
@@ -32,6 +39,7 @@ final class DockReserveController {
     private var isSweeping = false
     private var pendingSweepReason: String?
     private var isMouseRetryPending = false
+    private var limitRetry: DispatchWorkItem?
 
     private let queue = DispatchQueue(label: "com.spacewidget.dockreserve", qos: .userInitiated)
     /// Touched on `queue` only.
@@ -60,6 +68,8 @@ final class DockReserveController {
         if active {
             requestSweep(after: 0.5, reason: "activated")
         } else {
+            limitRetry?.cancel()
+            limitRetry = nil
             queue.async { [weak self] in self?.memo.removeAll() }
         }
     }
@@ -138,16 +148,17 @@ final class DockReserveController {
         )
         queue.async { [weak self] in
             guard let self else { return }
-            let mouseWasDown = self.performSweep(context)
+            let result = self.performSweep(context)
             DispatchQueue.main.async { [weak self] in
-                self?.finishSweep(mouseWasDown: mouseWasDown)
+                self?.finishSweep(result)
             }
         }
     }
 
-    private func finishSweep(mouseWasDown: Bool) {
+    private func finishSweep(_ result: SweepResult) {
         isSweeping = false
-        if mouseWasDown { retryAfterMouseUp() }
+        if result.mouseWasDown { retryAfterMouseUp() }
+        if let release = result.limitRelease { retryAfterLimit(at: release) }
         if let reason = pendingSweepReason {
             pendingSweepReason = nil
             startSweep(reason: reason)
@@ -163,21 +174,44 @@ final class DockReserveController {
         }
     }
 
+    /// Without this, a window the user kept enlarging would stay in the reserve until
+    /// some other event. A newer sweep has seen every window, so its time replaces the old one.
+    private func retryAfterLimit(at release: TimeInterval) {
+        guard isActive else { return }
+        limitRetry?.cancel()
+        let retry = DispatchWorkItem { [weak self] in
+            self?.limitRetry = nil
+            self?.startSweep(reason: "limit_released")
+        }
+        limitRetry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, release - Self.now), execute: retry)
+    }
+
     private static var isLeftMouseDown: Bool {
         CGEventSource.buttonState(.combinedSessionState, button: .left)
     }
 
     private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
+    /// Input that can resize a window: a click or drag ending, or a shortcut's modifier key.
+    /// Plain typing is left out, or an app undoing the resize while the user types would
+    /// be fought over and over.
+    private static var lastUserInput: TimeInterval {
+        let elapsed = [CGEventType.leftMouseUp, .flagsChanged].map {
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0)
+        }
+        return now - (elapsed.min() ?? .infinity)
+    }
+
     // MARK: - Sweep (queue)
 
-    /// Returns true when a drag started meanwhile and the sweep has to be repeated.
-    private func performSweep(_ context: SweepContext) -> Bool {
+    private func performSweep(_ context: SweepContext) -> SweepResult {
+        var result = SweepResult()
         let displays = Self.activeDisplays()
         memo.updateDisplays(displays)
         guard let list = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
-        ) as? [[String: Any]] else { return false }
+        ) as? [[String: Any]] else { return result }
         let windows = DockReservePlanner.parse(windowList: list)
 
         // Before the early exit: windows outside the reserve clear their reverted mark.
@@ -193,18 +227,26 @@ final class DockReserveController {
             ownPID: ownPID,
             inset: DockReserve.height
         )
-        guard !candidates.isEmpty else { return false }
+        guard !candidates.isEmpty else { return result }
 
         memo.prune(keeping: Set(windows.map(\.id)))
-        let targets = candidates.map { $0.window }.filter {
-            memo.shouldAttempt(wid: $0.id, frame: $0.frame, now: Self.now)
+        let now = Self.now
+        let lastUserInput = Self.lastUserInput
+        var targets: [ReserveWindow] = []
+        for window in candidates.map(\.window) {
+            if memo.shouldAttempt(wid: window.id, frame: window.frame, now: now, lastUserInput: lastUserInput) {
+                targets.append(window)
+            } else if let release = memo.limitRelease(wid: window.id, frame: window.frame, now: now) {
+                result.limitRelease = min(release, result.limitRelease ?? release)
+            }
         }
         for (pid, appWindows) in Dictionary(grouping: targets, by: \.pid) {
             if correct(appWindows, pid: pid, displays: displays, context: context) {
-                return true
+                result.mouseWasDown = true
+                break
             }
         }
-        return false
+        return result
     }
 
     /// Returns true when it stopped because the mouse button went down.

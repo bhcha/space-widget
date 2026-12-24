@@ -161,7 +161,7 @@ enum DockReservePlanner {
 }
 
 /// Per-window history that stops repeated corrections when an app refuses or
-/// undoes a resize. `now` is any monotonic clock in seconds.
+/// undoes a resize. All times are seconds on one monotonic clock.
 struct DockReserveMemo {
     static let revertWindow: TimeInterval = 2
     static let attemptWindow: TimeInterval = 10
@@ -183,23 +183,35 @@ struct DockReserveMemo {
     private var displays: [ReserveDisplay] = []
 
     /// Call only with frames that are correction candidates: seeing `before` again
-    /// soon after a successful shrink marks the window as reverted by its app.
-    mutating func shouldAttempt(wid: CGWindowID, frame: CGRect, now: TimeInterval) -> Bool {
+    /// soon after a successful shrink marks the window as reverted by its app, unless
+    /// the user acted since that attempt and may have enlarged the window again.
+    mutating func shouldAttempt(
+        wid: CGWindowID,
+        frame: CGRect,
+        now: TimeInterval,
+        lastUserInput: TimeInterval
+    ) -> Bool {
         observe(wid: wid, frame: frame)
         guard let entry = entries[wid] else { return true }
 
         if let outcome = entry.outcome {
-            if Self.matches(frame, outcome.after) { return false }
-            if Self.matches(frame, outcome.before) {
-                if outcome.reverted { return false }
-                if now - outcome.time <= Self.revertWindow {
-                    entries[wid]?.outcome?.reverted = true
-                    return false
-                }
-                // Later than that, the user enlarged the window again.
+            if Self.isSettled(frame, outcome) { return false }
+            if Self.matches(frame, outcome.before),
+               now - outcome.time <= Self.revertWindow,
+               lastUserInput <= outcome.time {
+                entries[wid]?.outcome?.reverted = true
+                return false
             }
         }
-        return entry.attempts.filter { now - $0 < Self.attemptWindow }.count < Self.maxAttempts
+        return Self.limitRelease(of: entry, now: now) == nil
+    }
+
+    /// When the attempt limit stops holding this window back, or nil when the limit is
+    /// not the only reason to skip it. Ask after `shouldAttempt` has refused the frame.
+    func limitRelease(wid: CGWindowID, frame: CGRect, now: TimeInterval) -> TimeInterval? {
+        guard let entry = entries[wid] else { return nil }
+        if let outcome = entry.outcome, Self.isSettled(frame, outcome) { return nil }
+        return Self.limitRelease(of: entry, now: now)
     }
 
     /// Feed it every on-screen frame, including those outside the reserve. Clears the
@@ -251,6 +263,17 @@ struct DockReserveMemo {
         entry.attempts.removeAll { now - $0 >= Self.attemptWindow }
         entry.attempts.append(now)
         entries[wid] = entry
+    }
+
+    private static func limitRelease(of entry: Entry, now: TimeInterval) -> TimeInterval? {
+        let recent = entry.attempts.filter { now - $0 < attemptWindow }
+        guard recent.count >= maxAttempts else { return nil }
+        return recent[recent.count - maxAttempts] + attemptWindow
+    }
+
+    /// Another attempt at this frame would only repeat the last result.
+    private static func isSettled(_ frame: CGRect, _ outcome: Outcome) -> Bool {
+        matches(frame, outcome.after) || (outcome.reverted && matches(frame, outcome.before))
     }
 
     /// Same position and width, only the height is smaller.

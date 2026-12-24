@@ -197,6 +197,24 @@ final class DockReservePlannerTests: XCTestCase {
         XCTAssertTrue(memo.shouldAttempt(wid: 1, frame: before, now: 20))
     }
 
+    func testRemaximizedByUserWithinTwoSecondsIsAttempted() {
+        var memo = shrunkMemo()
+        XCTAssertTrue(memo.shouldAttempt(wid: 1, frame: before, now: 1.5, lastUserInput: 1.3))
+    }
+
+    func testInputBeforeAttemptDoesNotExcuseRevert() {
+        var memo = DockReserveMemo()
+        memo.record(wid: 1, before: before, after: after, now: 10)
+        XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: before, now: 11.5, lastUserInput: 9.8))
+    }
+
+    func testLaterInputDoesNotClearRevertedMark() {
+        var memo = shrunkMemo()
+        XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: before, now: 1))
+        XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: before, now: 1.8, lastUserInput: 1.5))
+        XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: before, now: 100, lastUserInput: 99))
+    }
+
     func testLateShrinkThenRemaximizeIsAttempted() {
         var memo = unshrunkMemo()
         memo.observe(wid: 1, frame: after)
@@ -265,6 +283,39 @@ final class DockReservePlannerTests: XCTestCase {
         memo.record(wid: 1, before: before, after: after, now: 2)
         XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: other, now: 9.9))
         XCTAssertTrue(memo.shouldAttempt(wid: 1, frame: other, now: 10))
+    }
+
+    func testLimitReleaseIsTenSecondsAfterOldestCountedAttempt() {
+        var memo = DockReserveMemo()
+        for time in [1, 3, 4] as [TimeInterval] {
+            memo.record(wid: 1, before: before, after: after, now: time)
+        }
+        XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: before, now: 5, lastUserInput: 4.8))
+        XCTAssertEqual(memo.limitRelease(wid: 1, frame: before, now: 5), 11)
+        XCTAssertTrue(memo.shouldAttempt(wid: 1, frame: before, now: 11, lastUserInput: 4.8))
+        XCTAssertNil(memo.limitRelease(wid: 1, frame: before, now: 11))
+    }
+
+    func testNoLimitReleaseWhenSkippedForAnotherReason() {
+        // Each memo is at the attempt limit as well.
+        var reverted = DockReserveMemo()
+        var unshrunk = DockReserveMemo()
+        for time in [1, 3, 4] as [TimeInterval] {
+            reverted.record(wid: 1, before: before, after: after, now: time)
+            unshrunk.record(wid: 1, before: before, after: before, now: time)
+        }
+        XCTAssertFalse(reverted.shouldAttempt(wid: 1, frame: after, now: 5))
+        XCTAssertNil(reverted.limitRelease(wid: 1, frame: after, now: 5))
+        XCTAssertFalse(reverted.shouldAttempt(wid: 1, frame: before, now: 5))
+        XCTAssertNil(reverted.limitRelease(wid: 1, frame: before, now: 5))
+        XCTAssertFalse(unshrunk.shouldAttempt(wid: 1, frame: before, now: 5))
+        XCTAssertNil(unshrunk.limitRelease(wid: 1, frame: before, now: 5))
+    }
+
+    func testNoLimitReleaseBelowLimit() {
+        let memo = shrunkMemo()
+        XCTAssertNil(memo.limitRelease(wid: 1, frame: other, now: 1))
+        XCTAssertNil(memo.limitRelease(wid: 2, frame: other, now: 1))
     }
 
     func testFailureDoesNotExtendRevertDetection() {
@@ -336,5 +387,12 @@ final class DockReservePlannerTests: XCTestCase {
         )
         change(&state)
         return DockReservePlanner.decision(state: state, displays: [main], excludedDisplays: [], inset: 57)
+    }
+}
+
+private extension DockReserveMemo {
+    /// No user input since any recorded attempt.
+    mutating func shouldAttempt(wid: CGWindowID, frame: CGRect, now: TimeInterval) -> Bool {
+        shouldAttempt(wid: wid, frame: frame, now: now, lastUserInput: -.infinity)
     }
 }

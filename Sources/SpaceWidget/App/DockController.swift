@@ -12,12 +12,28 @@ final class DockController {
     private var originalDelay: Double?
     private var originalTimeModifier: Double?
 
+    /// Last mode read or applied, available without spawning `defaults`. Dock changes
+    /// made outside the app are picked up the next time `currentMode` is read.
+    private(set) var knownMode: DockMode = .alwaysShow {
+        didSet {
+            if knownMode != oldValue { onModeChanged?(knownMode) }
+        }
+    }
+    var onModeChanged: ((DockMode) -> Void)?
+
     init() {
         bridge = CoreDockBridge()
         // Save original Dock state for restore on quit
         originalAutoHide = bridge?.getAutoHideEnabled()
         originalDelay = readDefault("autohide-delay")
         originalTimeModifier = readDefault("autohide-time-modifier")
+        knownMode = Self.mode(autoHide: originalAutoHide ?? false, delay: originalDelay)
+    }
+
+    static func mode(autoHide: Bool, delay: Double?) -> DockMode {
+        guard autoHide else { return .alwaysShow }
+        if let delay, delay > 999 { return .alwaysHide }
+        return .autoHide
     }
 
     var currentAutoHide: Bool {
@@ -25,11 +41,10 @@ final class DockController {
     }
 
     var currentMode: DockMode {
-        guard currentAutoHide else { return .alwaysShow }
-        if let delay = readDefault("autohide-delay"), delay > 999 {
-            return .alwaysHide
-        }
-        return .autoHide
+        let autoHide = currentAutoHide
+        let mode = Self.mode(autoHide: autoHide, delay: autoHide ? readDefault("autohide-delay") : nil)
+        knownMode = mode
+        return mode
     }
 
     func apply(mode: DockMode) {
@@ -55,6 +70,8 @@ final class DockController {
             deleteDefault("autohide-time-modifier")
             if hadLargeDelay { restartDock() }
         }
+
+        knownMode = mode
     }
 
     /// Restore original Dock settings (called on app quit)

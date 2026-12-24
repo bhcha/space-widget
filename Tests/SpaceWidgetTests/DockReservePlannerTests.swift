@@ -197,6 +197,38 @@ final class DockReservePlannerTests: XCTestCase {
         XCTAssertTrue(memo.shouldAttempt(wid: 1, frame: before, now: 20))
     }
 
+    func testLateShrinkThenRemaximizeIsAttempted() {
+        var memo = unshrunkMemo()
+        memo.observe(wid: 1, frame: after)
+        XCTAssertTrue(memo.shouldAttempt(wid: 1, frame: before, now: 3))
+    }
+
+    func testLateShrinkUndoneWithinTwoSecondsIsRevert() {
+        var memo = unshrunkMemo()
+        memo.observe(wid: 1, frame: after)
+        XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: before, now: 1.5))
+        XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: before, now: 100))
+    }
+
+    func testLateShrinkStoppingInsideReserveIsNotRetried() {
+        var memo = unshrunkMemo()
+        // Bottom at 870, still inside the reserve
+        let partial = CGRect(x: 0, y: 25, width: 1440, height: 845)
+        memo.observe(wid: 1, frame: partial)
+        XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: partial, now: 0.5))
+        XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: partial, now: 100))
+    }
+
+    func testMovingUnshrunkWindowIsAttempted() {
+        var memo = unshrunkMemo()
+        // Shorter as well, so only the changed position tells it from a late shrink.
+        let moved = CGRect(x: 0, y: 100, width: 1440, height: 800)
+        memo.observe(wid: 1, frame: moved)
+        XCTAssertTrue(memo.shouldAttempt(wid: 1, frame: moved, now: 1))
+        // The record itself is unchanged: back at `before` it is still known not to shrink.
+        XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: before, now: 100))
+    }
+
     func testTemporarySkipIsNotRemembered() {
         for reason in [ReserveSkipReason.minimized, .fullscreen, .outsideReserve] {
             var memo = DockReserveMemo()
@@ -258,6 +290,13 @@ final class DockReservePlannerTests: XCTestCase {
     private func shrunkMemo() -> DockReserveMemo {
         var memo = DockReserveMemo()
         memo.record(wid: 1, before: before, after: after, now: 0)
+        return memo
+    }
+
+    /// Window 1 still had its old frame right after the attempt at time 0.
+    private func unshrunkMemo() -> DockReserveMemo {
+        var memo = DockReserveMemo()
+        memo.record(wid: 1, before: before, after: before, now: 0)
         return memo
     }
 

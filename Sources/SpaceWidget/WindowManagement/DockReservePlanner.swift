@@ -169,7 +169,7 @@ struct DockReserveMemo {
 
     private struct Outcome {
         let before: CGRect
-        let after: CGRect
+        var after: CGRect
         let time: TimeInterval
         var reverted = false
     }
@@ -201,12 +201,17 @@ struct DockReserveMemo {
         return entry.attempts.filter { now - $0 < Self.attemptWindow }.count < Self.maxAttempts
     }
 
-    /// Clears the reverted mark once the window is seen at any other frame. Feed it
-    /// every on-screen frame, including those outside the reserve.
+    /// Feed it every on-screen frame, including those outside the reserve. Clears the
+    /// reverted mark once the window is seen at any other frame, and completes a record
+    /// whose shrink the app applied only after we had read the frame back.
     mutating func observe(wid: CGWindowID, frame: CGRect) {
-        guard let outcome = entries[wid]?.outcome, outcome.reverted,
-              !Self.matches(frame, outcome.before) else { return }
-        entries[wid]?.outcome?.reverted = false
+        guard var outcome = entries[wid]?.outcome, !Self.matches(frame, outcome.before) else { return }
+        outcome.reverted = false
+        if Self.matches(outcome.after, outcome.before), Self.isShortened(frame, from: outcome.before) {
+            // Keep the time, so an app undoing the late shrink still counts as a revert.
+            outcome.after = frame
+        }
+        entries[wid]?.outcome = outcome
     }
 
     mutating func record(wid: CGWindowID, before: CGRect, after: CGRect, now: TimeInterval) {
@@ -238,6 +243,15 @@ struct DockReserveMemo {
         entry.attempts.removeAll { now - $0 >= Self.attemptWindow }
         entry.attempts.append(now)
         entries[wid] = entry
+    }
+
+    /// Same position and width, only the height is smaller.
+    private static func isShortened(_ frame: CGRect, from before: CGRect) -> Bool {
+        let tolerance = DockReserve.tolerance
+        return abs(frame.minX - before.minX) <= tolerance
+            && abs(frame.minY - before.minY) <= tolerance
+            && abs(frame.width - before.width) <= tolerance
+            && before.height - frame.height > tolerance
     }
 
     private static func matches(_ a: CGRect, _ b: CGRect) -> Bool {

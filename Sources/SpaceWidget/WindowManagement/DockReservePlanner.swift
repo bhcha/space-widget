@@ -1,0 +1,250 @@
+import CoreGraphics
+import Foundation
+
+/// Bottom strip kept free for the widget bar while the Dock is always hidden.
+enum DockReserve {
+    /// Distance from the bottom of each display: the bar plus equal padding below and above it.
+    static let height: CGFloat = SpaceBarConstants.barHeight + 2 * SpaceBarConstants.bottomPadding
+    /// Windows that would end up shorter than this are left alone.
+    static let minimumResultHeight: CGFloat = 100
+    static let tolerance: CGFloat = 1
+
+    static func isActive(dockMode: DockMode, widgetAutoHide: Bool) -> Bool {
+        dockMode == .alwaysHide && !widgetAutoHide
+    }
+}
+
+// All frames here use global top-left-origin coordinates, shared by
+// CGDisplayBounds, kCGWindowBounds and the AX API.
+
+struct ReserveDisplay: Equatable {
+    let id: String
+    let frame: CGRect
+}
+
+struct ReserveWindow: Equatable {
+    let id: CGWindowID
+    let pid: pid_t
+    let frame: CGRect
+    let layer: Int
+    let alpha: Double
+}
+
+struct ReserveWindowState {
+    var subrole: String?
+    var minimized: Bool
+    var fullscreen: Bool
+    var sizeSettable: Bool
+    var frame: CGRect
+}
+
+enum ReserveSkipReason: Equatable {
+    case minimized
+    case fullscreen
+    case outsideReserve
+    case notStandardWindow
+    case notResizable
+
+    /// Only lasting reasons may be remembered; remembering a temporary one would
+    /// leave the window uncorrected after that state ends at the same frame.
+    var isPermanent: Bool {
+        switch self {
+        case .notStandardWindow, .notResizable: return true
+        case .minimized, .fullscreen, .outsideReserve: return false
+        }
+    }
+}
+
+enum ReserveDecision: Equatable {
+    case skip(ReserveSkipReason)
+    case shrink(height: CGFloat)
+}
+
+enum DockReservePlanner {
+    static func parse(windowList: [[String: Any]]) -> [ReserveWindow] {
+        windowList.compactMap { info in
+            guard let id = info[kCGWindowNumber as String] as? CGWindowID,
+                  let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                  let layer = info[kCGWindowLayer as String] as? Int,
+                  let bounds = info[kCGWindowBounds as String] as? [String: CGFloat],
+                  let x = bounds["X"], let y = bounds["Y"],
+                  let width = bounds["Width"], let height = bounds["Height"]
+            else { return nil }
+            return ReserveWindow(
+                id: id,
+                pid: pid,
+                frame: CGRect(x: x, y: y, width: width, height: height),
+                layer: layer,
+                alpha: info[kCGWindowAlpha as String] as? Double ?? 1.0
+            )
+        }
+    }
+
+    /// The display showing the largest part of the frame.
+    static func display(for frame: CGRect, in displays: [ReserveDisplay]) -> ReserveDisplay? {
+        var best: ReserveDisplay?
+        var bestArea: CGFloat = 0
+        for display in displays {
+            let overlap = display.frame.intersection(frame)
+            guard !overlap.isNull else { continue }
+            let area = overlap.width * overlap.height
+            if area > bestArea {
+                bestArea = area
+                best = display
+            }
+        }
+        return best
+    }
+
+    /// Height that lifts the frame's bottom edge out of the reserve, or nil when
+    /// the frame should be left alone.
+    static func targetHeight(
+        for frame: CGRect,
+        displays: [ReserveDisplay],
+        excludedDisplays: Set<String>,
+        inset: CGFloat
+    ) -> CGFloat? {
+        guard let display = display(for: frame, in: displays),
+              !excludedDisplays.contains(display.id) else { return nil }
+        let reserveTop = display.frame.maxY - inset
+        guard frame.maxY > reserveTop + DockReserve.tolerance,
+              // Hanging off the bottom means the user pushed it there on purpose.
+              frame.maxY <= display.frame.maxY + DockReserve.tolerance else { return nil }
+        let height = reserveTop - frame.minY
+        return height >= DockReserve.minimumResultHeight ? height : nil
+    }
+
+    static func candidates(
+        windows: [ReserveWindow],
+        displays: [ReserveDisplay],
+        excludedDisplays: Set<String>,
+        excludedPIDs: Set<pid_t>,
+        ownPID: pid_t,
+        inset: CGFloat
+    ) -> [(window: ReserveWindow, height: CGFloat)] {
+        windows.compactMap { window in
+            guard window.layer == 0,
+                  window.pid != ownPID,
+                  !excludedPIDs.contains(window.pid),
+                  window.alpha > 0.1,
+                  let height = targetHeight(
+                      for: window.frame,
+                      displays: displays,
+                      excludedDisplays: excludedDisplays,
+                      inset: inset
+                  )
+            else { return nil }
+            return (window: window, height: height)
+        }
+    }
+
+    static func decision(
+        state: ReserveWindowState,
+        displays: [ReserveDisplay],
+        excludedDisplays: Set<String>,
+        inset: CGFloat
+    ) -> ReserveDecision {
+        // Temporary reasons come first: a fullscreen or minimized window can also
+        // report a different subrole or a fixed size until that state ends.
+        if state.minimized { return .skip(.minimized) }
+        if state.fullscreen { return .skip(.fullscreen) }
+        guard let height = targetHeight(
+            for: state.frame,
+            displays: displays,
+            excludedDisplays: excludedDisplays,
+            inset: inset
+        ) else { return .skip(.outsideReserve) }
+        guard state.subrole == "AXStandardWindow" else { return .skip(.notStandardWindow) }
+        guard state.sizeSettable else { return .skip(.notResizable) }
+        return .shrink(height: height)
+    }
+}
+
+/// Per-window history that stops repeated corrections when an app refuses or
+/// undoes a resize. `now` is any monotonic clock in seconds.
+struct DockReserveMemo {
+    static let revertWindow: TimeInterval = 2
+    static let attemptWindow: TimeInterval = 10
+    static let maxAttempts = 3
+
+    private struct Outcome {
+        let before: CGRect
+        let after: CGRect
+        let time: TimeInterval
+        var reverted = false
+    }
+
+    private struct Entry {
+        var outcome: Outcome?
+        var attempts: [TimeInterval] = []
+    }
+
+    private var entries: [CGWindowID: Entry] = [:]
+
+    /// Call only with frames that are correction candidates: seeing `before` again
+    /// soon after a successful shrink marks the window as reverted by its app.
+    mutating func shouldAttempt(wid: CGWindowID, frame: CGRect, now: TimeInterval) -> Bool {
+        observe(wid: wid, frame: frame)
+        guard let entry = entries[wid] else { return true }
+
+        if let outcome = entry.outcome {
+            if Self.matches(frame, outcome.after) { return false }
+            if Self.matches(frame, outcome.before) {
+                if outcome.reverted { return false }
+                if now - outcome.time <= Self.revertWindow {
+                    entries[wid]?.outcome?.reverted = true
+                    return false
+                }
+                // Later than that, the user enlarged the window again.
+            }
+        }
+        return entry.attempts.filter { now - $0 < Self.attemptWindow }.count < Self.maxAttempts
+    }
+
+    /// Clears the reverted mark once the window is seen at any other frame. Feed it
+    /// every on-screen frame, including those outside the reserve.
+    mutating func observe(wid: CGWindowID, frame: CGRect) {
+        guard let outcome = entries[wid]?.outcome, outcome.reverted,
+              !Self.matches(frame, outcome.before) else { return }
+        entries[wid]?.outcome?.reverted = false
+    }
+
+    mutating func record(wid: CGWindowID, before: CGRect, after: CGRect, now: TimeInterval) {
+        addAttempt(wid: wid, now: now)
+        entries[wid]?.outcome = Outcome(before: before, after: after, time: now)
+    }
+
+    /// Remembers the frame as "not a target" for lasting reasons only.
+    mutating func recordSkip(wid: CGWindowID, frame: CGRect, reason: ReserveSkipReason, now: TimeInterval) {
+        guard reason.isPermanent else { return }
+        record(wid: wid, before: frame, after: frame, now: now)
+    }
+
+    /// The app did not answer: counts toward the attempt limit only.
+    mutating func noteFailure(wid: CGWindowID, now: TimeInterval) {
+        addAttempt(wid: wid, now: now)
+    }
+
+    mutating func prune(keeping ids: Set<CGWindowID>) {
+        entries = entries.filter { ids.contains($0.key) }
+    }
+
+    mutating func removeAll() {
+        entries.removeAll()
+    }
+
+    private mutating func addAttempt(wid: CGWindowID, now: TimeInterval) {
+        var entry = entries[wid] ?? Entry()
+        entry.attempts.removeAll { now - $0 >= Self.attemptWindow }
+        entry.attempts.append(now)
+        entries[wid] = entry
+    }
+
+    private static func matches(_ a: CGRect, _ b: CGRect) -> Bool {
+        let tolerance = DockReserve.tolerance
+        return abs(a.minX - b.minX) <= tolerance
+            && abs(a.minY - b.minY) <= tolerance
+            && abs(a.width - b.width) <= tolerance
+            && abs(a.height - b.height) <= tolerance
+    }
+}

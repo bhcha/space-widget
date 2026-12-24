@@ -18,6 +18,8 @@ final class SpaceEngine: ObservableObject {
     let spaceMonitor: SpaceMonitor
     private let windowListProvider: WindowListProvider
     private let windowMoveObserver = WindowMoveObserver()
+    /// Called after windows were moved, resized or created (debounced).
+    var onWindowsChanged: (() -> Void)?
     private var cancellables = Set<AnyCancellable>()
     private var refreshWorkItem: DispatchWorkItem?
     private var followUpWorkItem: DispatchWorkItem?
@@ -43,6 +45,7 @@ final class SpaceEngine: ObservableObject {
 
         windowMoveObserver.onWindowMoved = { [weak self] in
             self?.scheduleRefresh(reason: "window_moved", delay: 0.0)
+            self?.onWindowsChanged?()
         }
     }
 

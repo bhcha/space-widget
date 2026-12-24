@@ -284,6 +284,17 @@ final class DockReservePlannerTests: XCTestCase {
         XCTAssertTrue(memo.shouldAttempt(wid: 2, frame: before, now: 1))
     }
 
+    func testDisplayChangeForgetsWindows() {
+        var memo = DockReserveMemo()
+        memo.updateDisplays([main])
+        memo.record(wid: 1, before: before, after: after, now: 0)
+        memo.updateDisplays([main])
+        XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: after, now: 100))
+        let shorter = ReserveDisplay(id: "main", frame: CGRect(x: 0, y: 0, width: 1440, height: 864))
+        memo.updateDisplays([shorter])
+        XCTAssertTrue(memo.shouldAttempt(wid: 1, frame: after, now: 100))
+    }
+
     // MARK: - Helpers
 
     /// Window 1 was shrunk from `before` to `after` at time 0.

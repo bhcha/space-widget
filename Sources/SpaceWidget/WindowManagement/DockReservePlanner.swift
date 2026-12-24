@@ -180,6 +180,7 @@ struct DockReserveMemo {
     }
 
     private var entries: [CGWindowID: Entry] = [:]
+    private var displays: [ReserveDisplay] = []
 
     /// Call only with frames that are correction candidates: seeing `before` again
     /// soon after a successful shrink marks the window as reverted by its app.
@@ -236,6 +237,13 @@ struct DockReserveMemo {
 
     mutating func removeAll() {
         entries.removeAll()
+    }
+
+    /// The same frame can reach into the reserve once the display layout changes.
+    mutating func updateDisplays(_ displays: [ReserveDisplay]) {
+        guard displays != self.displays else { return }
+        self.displays = displays
+        removeAll()
     }
 
     private mutating func addAttempt(wid: CGWindowID, now: TimeInterval) {

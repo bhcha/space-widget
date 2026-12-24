@@ -174,6 +174,7 @@ final class DockReserveController {
     /// Returns true when a drag started meanwhile and the sweep has to be repeated.
     private func performSweep(_ context: SweepContext) -> Bool {
         let displays = Self.activeDisplays()
+        memo.updateDisplays(displays)
         guard let list = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
         ) as? [[String: Any]] else { return false }
@@ -274,7 +275,8 @@ final class DockReserveController {
         let status = AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, value)
 
         let after = Self.readFrame(of: element)
-        if let after {
+        // A timed-out write that changed nothing says nothing about the window; keep it retryable.
+        if let after, !(status == .cannotComplete && after == state.frame) {
             memo.record(wid: window.id, before: state.frame, after: after, now: Self.now)
         } else {
             memo.noteFailure(wid: window.id, now: Self.now)

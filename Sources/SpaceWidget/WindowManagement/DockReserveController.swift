@@ -236,7 +236,9 @@ final class DockReserveController {
         for window in candidates.map(\.window) {
             if memo.shouldAttempt(wid: window.id, frame: window.frame, now: now, lastUserInput: lastUserInput) {
                 targets.append(window)
-            } else if let release = memo.limitRelease(wid: window.id, frame: window.frame, now: now) {
+            } else if let release = memo.limitRelease(
+                wid: window.id, frame: window.frame, now: now, lastUserInput: lastUserInput
+            ) {
                 result.limitRelease = min(release, result.limitRelease ?? release)
             }
         }
@@ -314,12 +316,14 @@ final class DockReserveController {
         var size = CGSize(width: state.frame.width, height: height)
         guard let value = AXValueCreate(.cgSize, &size) else { return false }
         guard !Self.isLeftMouseDown else { return true }
+        // Taken before the write, so input during a slow reply counts as after the attempt.
+        let writeStarted = Self.now
         let status = AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, value)
 
         let after = Self.readFrame(of: element)
         // A timed-out write that changed nothing says nothing about the window; keep it retryable.
         if let after, !(status == .cannotComplete && after == state.frame) {
-            memo.record(wid: window.id, before: state.frame, after: after, now: Self.now)
+            memo.record(wid: window.id, before: state.frame, after: after, now: writeStarted)
         } else {
             memo.noteFailure(wid: window.id, now: Self.now)
         }

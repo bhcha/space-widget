@@ -207,9 +207,17 @@ struct DockReserveMemo {
     }
 
     /// When the attempt limit stops holding this window back, or nil when the limit is
-    /// not the only reason to skip it. Ask after `shouldAttempt` has refused the frame.
-    func limitRelease(wid: CGWindowID, frame: CGRect, now: TimeInterval) -> TimeInterval? {
-        guard let entry = entries[wid] else { return nil }
+    /// not the only reason to skip it. Also nil without user input since the last attempt:
+    /// retrying then would endlessly fight an app that slowly undoes each resize.
+    /// Ask after `shouldAttempt` has refused the frame.
+    func limitRelease(
+        wid: CGWindowID,
+        frame: CGRect,
+        now: TimeInterval,
+        lastUserInput: TimeInterval
+    ) -> TimeInterval? {
+        guard let entry = entries[wid], let lastAttempt = entry.attempts.last,
+              lastUserInput > lastAttempt else { return nil }
         if let outcome = entry.outcome, Self.isSettled(frame, outcome) { return nil }
         return Self.limitRelease(of: entry, now: now)
     }

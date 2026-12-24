@@ -291,9 +291,20 @@ final class DockReservePlannerTests: XCTestCase {
             memo.record(wid: 1, before: before, after: after, now: time)
         }
         XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: before, now: 5, lastUserInput: 4.8))
-        XCTAssertEqual(memo.limitRelease(wid: 1, frame: before, now: 5), 11)
+        XCTAssertEqual(memo.limitRelease(wid: 1, frame: before, now: 5, lastUserInput: 4.8), 11)
         XCTAssertTrue(memo.shouldAttempt(wid: 1, frame: before, now: 11, lastUserInput: 4.8))
-        XCTAssertNil(memo.limitRelease(wid: 1, frame: before, now: 11))
+        XCTAssertNil(memo.limitRelease(wid: 1, frame: before, now: 11, lastUserInput: 4.8))
+    }
+
+    func testNoLimitReleaseWithoutUserInputSinceLastAttempt() {
+        // An app that slowly undoes each resize: the last attempt was at 6.
+        var memo = DockReserveMemo()
+        for time in [0, 3, 6] as [TimeInterval] {
+            memo.record(wid: 1, before: before, after: after, now: time)
+        }
+        XCTAssertFalse(memo.shouldAttempt(wid: 1, frame: before, now: 9, lastUserInput: 5.5))
+        XCTAssertNil(memo.limitRelease(wid: 1, frame: before, now: 9, lastUserInput: 5.5))
+        XCTAssertEqual(memo.limitRelease(wid: 1, frame: before, now: 9, lastUserInput: 6.5), 10)
     }
 
     func testNoLimitReleaseWhenSkippedForAnotherReason() {
@@ -305,17 +316,17 @@ final class DockReservePlannerTests: XCTestCase {
             unshrunk.record(wid: 1, before: before, after: before, now: time)
         }
         XCTAssertFalse(reverted.shouldAttempt(wid: 1, frame: after, now: 5))
-        XCTAssertNil(reverted.limitRelease(wid: 1, frame: after, now: 5))
+        XCTAssertNil(reverted.limitRelease(wid: 1, frame: after, now: 5, lastUserInput: 4.8))
         XCTAssertFalse(reverted.shouldAttempt(wid: 1, frame: before, now: 5))
-        XCTAssertNil(reverted.limitRelease(wid: 1, frame: before, now: 5))
+        XCTAssertNil(reverted.limitRelease(wid: 1, frame: before, now: 5, lastUserInput: 4.8))
         XCTAssertFalse(unshrunk.shouldAttempt(wid: 1, frame: before, now: 5))
-        XCTAssertNil(unshrunk.limitRelease(wid: 1, frame: before, now: 5))
+        XCTAssertNil(unshrunk.limitRelease(wid: 1, frame: before, now: 5, lastUserInput: 4.8))
     }
 
     func testNoLimitReleaseBelowLimit() {
         let memo = shrunkMemo()
-        XCTAssertNil(memo.limitRelease(wid: 1, frame: other, now: 1))
-        XCTAssertNil(memo.limitRelease(wid: 2, frame: other, now: 1))
+        XCTAssertNil(memo.limitRelease(wid: 1, frame: other, now: 1, lastUserInput: 0.5))
+        XCTAssertNil(memo.limitRelease(wid: 2, frame: other, now: 1, lastUserInput: 0.5))
     }
 
     func testFailureDoesNotExtendRevertDetection() {

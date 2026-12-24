@@ -18,10 +18,10 @@ final class WindowSnapManager {
         // Get the screen containing the window
         guard let screen = ScreenGeometry.screenContaining(windowFrame) else { return }
 
-        // NSScreen.visibleFrame uses bottom-left origin (Cocoa coordinates).
-        // AX API uses top-left origin (flipped). Convert the visibleFrame to
-        // AX coordinates so calculations and setFrame() speak the same system.
-        let screenFrame = ScreenGeometry.convertToAXCoordinates(screen.visibleFrame, screen: screen)
+        // NSScreen uses bottom-left origin (Cocoa coordinates), the AX API top-left
+        // origin (flipped). usableAXFrame returns the placeable area, minus the bottom
+        // reserve, in AX coordinates so calculations and setFrame() speak the same system.
+        let screenFrame = ScreenGeometry.usableAXFrame(for: screen)
 
         let params = CalculationParams(windowFrame: windowFrame, screenFrame: screenFrame)
         let calculation = WindowCalculationFactory.calculation(for: action)

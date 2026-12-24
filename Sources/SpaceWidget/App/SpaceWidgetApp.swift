@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var autoHideManager: AutoHideManager?
     private var dockController: DockController?
     private var dockGeometryObserver: DockGeometryObserver?
+    private var dockReserveController: DockReserveController?
     private var windowShortcutController: WindowShortcutController?
     private var preferencesController: PreferencesWindowController?
     private var templateStore: LayoutTemplateStore?
@@ -66,6 +67,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.applier = applier
         self.spaceLayoutBridge = spaceLayoutBridge
         self.panelController = SpacePanelController(spaceEngine: spaceEngine, autoHideManager: autoHideManager, dockGeometry: dockGeometryObserver)
+
+        let dockReserveController = DockReserveController(
+            dockController: dockController,
+            autoHideManager: autoHideManager,
+            spaceEngine: spaceEngine
+        )
+        dockController.onModeChanged = { [weak dockReserveController] _ in
+            dockReserveController?.updateActivation()
+        }
+        spaceEngine.onWindowsChanged = { [weak dockReserveController] in
+            dockReserveController?.requestSweep(after: 0, reason: "windows_changed")
+        }
+        self.dockReserveController = dockReserveController
 
         let preferencesController = PreferencesWindowController(
             configManager: configManager,

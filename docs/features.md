@@ -73,6 +73,9 @@ macOS 환경 변경(버전 업그레이드, 디스플레이 구성 변경 등) �
 ## 13. Dock Control ⚠️ (CoreDock private framework)
 - [ ] Auto Hide / Always Hide / Always Show 모드
 - [ ] 앱 종료 시 원래 설정 복원
+- [ ] Always Hide에서 모든 디스플레이 하단 57pt 예약 — 띠를 침범한 일반 창의 높이를 줄여 위젯 바에 가리지 않게 함
+- [ ] 위젯 Auto Hide가 켜져 있으면 예약 없음
+- [ ] 스냅 단축키·레이아웃 템플릿이 예약을 뺀 같은 영역 사용
 
 ## 14. Menu Bar
 - [ ] 메뉴바 아이콘 표시
